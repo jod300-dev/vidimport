@@ -114,7 +114,9 @@ struct VideoExportParams {
     // vacio). Fuerza las partes anti-lag con cada parte a distinta distancia y reduce los objetos por parte hasta que ninguna celda pase de kickSafeCell.
     bool antiKick = false;
     double kickMaxY = 20000.0;        // altura maxima (u) de la cuadricula de espera de las partes (por encima del origen)
-    int kickSafeCell = 3400;          // objetos por celda exigidos (el limite de GD es 4000 u 8000: margen del 15 %)
+    int kickSafeCell = 1000;          // objetos por celda exigidos (el limite de GD es 4000 u 8000: margen grande por si GD cuenta mas de lo simulado)
+    int kickMaxChunks = 400;          // tope de partes (cada una cuesta 3 grupos en Remap)
+    int kickMinChunkObjects = 250;    // partes de, como minimo, estos objetos
     // Correccion de velocidad: todos los tiempos (retardos de los Spawn, duracion de la vuelta) se multiplican por esto. 1 = exacto.
     // Si en tu GD la animacion dura MENOS que el video, sube el valor (p. ej. 1.05); si dura mas, bajalo.
     double timeScale = 1.0;
@@ -458,8 +460,9 @@ inline std::string buildVideoString(const std::vector<Result>& results, const Vi
                 for (float x : xs[size_t(g)]) { mnx = std::min(mnx, double(x)); mxx = std::max(mxx, double(x)); }
                 for (float y : ys[size_t(g)]) { mny = std::min(mny, double(y)); mxy = std::max(mxy, double(y)); }
             }
-            lag.farStepMin = (mxx > mnx ? mxx - mnx : 0.0) + 300.0;
-            lag.farStepMinY = (mxy > mny ? mxy - mny : 0.0) + 300.0;
+            const double wImg = mxx > mnx ? mxx - mnx : 0.0, hImg = mxy > mny ? mxy - mny : 0.0;
+            lag.farStepMin = wImg + std::max(1000.0, 0.5 * wImg);                  // hueco entre partes: media imagen (minimo 1000 u) de celdas vacias
+            lag.farStepMinY = hImg + std::max(1000.0, 0.5 * hImg);
             lag.farMaxY = p.kickMaxY;
             lag.grid2D = true;                                              // las partes esperan en una cuadricula X e Y
         }
@@ -473,16 +476,21 @@ inline std::string buildVideoString(const std::vector<Result>& results, const Vi
             };
             vdetail::CellStats st = vdetail::cellStats(xs, ys, S.used, farFor(cp, false), farFor(cp, true), extra);
             int chunk = lag.chunkObjects;
-            const long groupsFixed = long(next) + (remap ? 0 : 0);
-            for (int it = 0; it < 10 && st.maxCell > p.kickSafeCell && cp.active && chunk > 1000; ++it) {
-                const int nc = std::max(1000, chunk / 2);
+            const long groupsFixed = long(next);
+            // mas partes con menos frames cada una (y cada una mas lejos de las demas) hasta que ninguna celda pase del limite exigido;
+            // tambien cuando el plan inicial no podia partir el video (una sola parte): se prueba con partes mas pequenas
+            for (int it = 0; it < 14 && st.maxCell > p.kickSafeCell && chunk > p.kickMinChunkObjects; ++it) {
+                const int nc = std::max(p.kickMinChunkObjects, chunk / 2);
                 LagParams l2 = lag; l2.chunkObjects = nc;
                 vdetail::ChunkPlan c2 = vdetail::planChunks(S, objs, plan.fps, l2, sz0.w);
-                if (!c2.active) break;
-                if (remap && groupsFixed + 3L * long(c2.groups.size()) > 9990) break;            // no quedan grupos para tantas partes
-                chunk = nc; cp = std::move(c2); lag = l2;
+                chunk = nc;
+                if (!c2.active) continue;                                                       // con esta talla no sale un plan: se sigue con partes mas pequenas
+                if (int(c2.groups.size()) > p.kickMaxChunks) break;                              // demasiadas partes (grupos y triggers)
+                if (remap && groupsFixed + 3L * long(c2.groups.size()) > 9990) break;           // no quedan grupos para tantas partes
+                cp = std::move(c2); lag = l2;
                 st = vdetail::cellStats(xs, ys, S.used, farFor(cp, false), farFor(cp, true), extra);
             }
+            chunk = lag.chunkObjects;
             li.kickMaxCell = st.maxCell; li.kickLimit = st.limit; li.kickEmptyRatio = st.ratio; li.kickSafe = p.kickSafeCell;
             li.kickChunkObjects = cp.active ? chunk : 0;
             li.kickOk = st.maxCell <= p.kickSafeCell;

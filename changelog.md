@@ -1,3 +1,9 @@
+# v1.0.8-beta
+- **Fallo del anti-kick corregido**: si el plan normal de anti-lag NO podia partir el video (todo cabia en "una sola parte": el ajuste de objetos por parte era mayor que el total del video, o el video tenia pocos pasos para ese tamano), el anti-kick no hacia NADA y todos los frames quedaban apilados en el origen. Ahora, si ninguna celda cumple, prueba con partes cada vez mas pequenas aunque el plan inicial no existiera (prueba: 171.658 objetos en una celda -> 3.091 con una sola parte pedida).
+- **Mas partes, con menos frames cada una, y mas separadas**: el bucle del anti-kick parte por la mitad hasta 250 objetos por parte (antes 1000), hasta 400 partes, y deja entre partes un hueco de MEDIA imagen (minimo 1000 u) de celdas vacias, en la cuadricula X/Y.
+- **Maximo por celda mas estricto y ajustable**: ajuste *Anti-kick: maximo de objetos por celda*, **1000** por defecto (antes 3400): GD expulsa a 8000 (4000 con muchas celdas vacias), asi que queda un margen de 4x a 8x por si GD cuenta mas de lo que simula el mod.
+- El presupuesto de grupos y triggers reserva 400 partes cuando el anti-kick esta activo (en Remap cada parte cuesta 3 grupos y 4 triggers).
+
 # v1.0.7-beta
 - **Anti-kick en X e Y**: con el check activo, las partes que esperan lejos ya no van en una sola fila hacia la derecha (llegaba a x de cientos de miles): se reparten en una **cuadricula en X e Y** (columnas a la derecha del video y filas hacia arriba), cada hueco separado el ANCHO y el ALTO reales de la imagen + 300 u, asi que ninguna parte pisa a otra ni comparte celda de 100x100 u. En la prueba (240 partes) x maxima 41.000 (antes ~250.000) e y maxima 11.400.
 - Los **Move** de entrada y salida de cada parte llevan ahora tambien el desplazamiento en Y (en Toggle/Spawn por grupo de frames; en Remap por parte): la imagen, el timing y el anti-lag no cambian (mismos PSNR, deriva 0).

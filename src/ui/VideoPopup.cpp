@@ -360,34 +360,36 @@ int VideoPopup::maxTotal() const { return std::clamp(std::min(m_total, editorRoo
 // Frames que caben con `perFrame` objetos cada uno (6 = cota de triggers por frame) y sin pasarse de los 9999 grupos de GD
 // (hacen falta ~2 por frame: uno para sus objetos y otro para su paso de triggers).
 // Modo Remap: ~1 trigger y ~1 grupo por frame (la plantilla de Toggle se reutiliza); el anti-lag suma 4 triggers y 3 grupos por PARTE (pocas).
-static int framesByObjects(int total, int palette, int perFrame, bool lag, bool remap) {
-    if (remap) return std::max(1, (total - 40 - palette - 4 * (lag ? total / 25000 + 2 : 0)) / (perFrame + 1));      // 1 Spawn por frame
+// Partes anti-lag que hay que reservar (Remap: 4 triggers y 3 grupos por parte). Con anti-kick hay MUCHAS (partes pequenas): se reservan 400.
+static int lagChunks(int total, bool lag, bool kick) { return !lag ? 0 : kick ? 400 : total / 25000 + 2; }
+static int framesByObjects(int total, int palette, int perFrame, bool lag, bool remap, bool kick = false) {
+    if (remap) return std::max(1, (total - 40 - palette - 4 * lagChunks(total, lag, kick)) / (perFrame + 1));      // 1 Spawn por frame
     return std::max(1, (total - 16 - palette) / (perFrame + (lag ? 8 : 6)));                                          // 6 triggers por frame (+2 Move con anti-lag)
 }
-static int framesByGroups(int total, int groupBase, bool lag, bool remap) {
-    if (remap) return std::max(1, kMaxGroup - groupBase - 12 - 3 * (lag ? total / 25000 + 2 : 0));                  // ~1 grupo por frame
+static int framesByGroups(int total, int groupBase, bool lag, bool remap, bool kick = false) {
+    if (remap) return std::max(1, kMaxGroup - groupBase - 12 - 3 * lagChunks(total, lag, kick));                  // ~1 grupo por frame
     return std::max(1, (kMaxGroup - groupBase - 4) / 2);
 }
-static int framesThatFit(int total, int palette, int perFrame, int groupBase, bool lag, bool remap = false) {
-    return std::min(framesByObjects(total, palette, perFrame, lag, remap), framesByGroups(total, groupBase, lag, remap));
+static int framesThatFit(int total, int palette, int perFrame, int groupBase, bool lag, bool remap = false, bool kick = false) {
+    return std::min(framesByObjects(total, palette, perFrame, lag, remap, kick), framesByGroups(total, groupBase, lag, remap, kick));
 }
 
 // Duracion MAXIMA del deslizador (suelo absoluto de 40 obj/frame): se puede llegar lejos, aunque con calidad baja.
 // NO depende del deslizador "Objetos totales": usa el techo (ajuste y editor); si la duracion elegida necesita mas total, clampClip() lo sube solo.
 double VideoPopup::maxLengthFit() const {
-    return std::min(kMaxLengthSec, double(framesThatFit(totalCeiling(), paletteSize(), kHardMinPerFrame, m_groupBase, lagEff(), m_mode == gdx::PlayMode::Remap)) / double(m_fps));
+    return std::min(kMaxLengthSec, double(framesThatFit(totalCeiling(), paletteSize(), kHardMinPerFrame, m_groupBase, lagEff(), m_mode == gdx::PlayMode::Remap, m_antiKick)) / double(m_fps));
 }
 
 // Duracion RECOMENDADA (con el minimo por frame de Ajustes): la que se propone al abrir un video.
 double VideoPopup::softLengthFit() const {
     const int minPer = std::clamp(int(Mod::get()->getSettingValue<int>("min-per-frame")), 30, 3000);
-    return std::min(kMaxLengthSec, double(framesThatFit(maxTotal(), paletteSize(), minPer, m_groupBase, lagEff(), m_mode == gdx::PlayMode::Remap)) / double(m_fps));
+    return std::min(kMaxLengthSec, double(framesThatFit(maxTotal(), paletteSize(), minPer, m_groupBase, lagEff(), m_mode == gdx::PlayMode::Remap, m_antiKick)) / double(m_fps));
 }
 
 int VideoPopup::perFrameEstimate() const {
     const int n = std::max(1, framesNow());
     if (m_mode == gdx::PlayMode::Remap)
-        return std::max(0, int((long(maxTotal()) - gdx::videoTriggerBoundRemap(n, n, lagEff() ? long(maxTotal() / 25000) + 2 : 0L) - paletteSize()) / n));
+        return std::max(0, int((long(maxTotal()) - gdx::videoTriggerBoundRemap(n, n, long(lagChunks(maxTotal(), lagEff(), m_antiKick))) - paletteSize()) / n));
     return std::max(0, int((long(maxTotal()) - gdx::videoTriggerBound(n, n) - (lagEff() ? 2L * n : 0L) - paletteSize()) / n));
 }
 
@@ -407,7 +409,7 @@ void VideoPopup::clampClip(bool fitToTotal) {
     m_start = std::clamp(m_start, 0.0, std::max(0.0, dur - 0.5));
     double maxLen = std::min(dur - m_start, maxLengthFit());
     // el usuario baja "Objetos totales": la duracion se acorta a lo que cabe (como siempre)
-    if (fitToTotal) maxLen = std::min(maxLen, double(framesThatFit(maxTotal(), paletteSize(), kHardMinPerFrame, m_groupBase, lagEff(), remap)) / double(m_fps));
+    if (fitToTotal) maxLen = std::min(maxLen, double(framesThatFit(maxTotal(), paletteSize(), kHardMinPerFrame, m_groupBase, lagEff(), remap, m_antiKick)) / double(m_fps));
     const double minLen = std::min(0.5, std::max(0.1, maxLen));
     maxLen = std::max(maxLen, minLen);
     m_length = std::clamp(std::floor(m_length * 20.0 + 1e-6) / 20.0, minLen, maxLen);
@@ -415,7 +417,7 @@ void VideoPopup::clampClip(bool fitToTotal) {
     // la duracion elegida manda: si con el total actual no salen los obj/frame minimos (Ajustes), el total sube hasta lo necesario (con tope en el techo)
     const int minPer = std::clamp(int(Mod::get()->getSettingValue<int>("min-per-frame")), 30, 3000);
     const long n = std::max(1, framesNow());
-    const long need = remap ? 40L + paletteSize() + 4L * (lagEff() ? totalCeiling() / 25000 + 2 : 0) + n * (minPer + 1)
+    const long need = remap ? 40L + paletteSize() + 4L * lagChunks(totalCeiling(), lagEff(), m_antiKick) + n * (minPer + 1)
                             : 16L + paletteSize() + n * (minPer + (lagEff() ? 8 : 6));
     const int target = int(std::min<long>(need, totalCeiling()));
     if (m_total < target) m_total = target;
@@ -671,7 +673,8 @@ gdx::VideoPlanOptions VideoPopup::makePlanOptions() const {
     po.extraObjects = paletteSize();           // los Color triggers de la paleta cuentan como objetos
     po.lagMoves = lagEff();                       // 2 Move triggers por grupo de frames (Remap: 4 por parte)
     po.remap = m_mode == gdx::PlayMode::Remap;
-    po.lagChunkObjects = std::clamp(int(mod->getSettingValue<int>("lag-chunk-objects")), 500, 200000);
+    po.lagChunkObjects = m_antiKick ? std::max(500, maxTotal() / 400)                                   // anti-kick: hasta 400 partes pequenas
+                                    : std::clamp(int(mod->getSettingValue<int>("lag-chunk-objects")), 500, 200000);
     return po;
 }
 
@@ -767,8 +770,8 @@ void VideoPopup::applyPreview(std::shared_ptr<PreviewJob> job) {
         if (fit >= kMaxLengthSec - 1e-6) note = "Duracion limitada a 500 s. " + note;
         else {
             const bool rm = m_mode == gdx::PlayMode::Remap;
-            const double byG = double(framesByGroups(totalCeiling(), m_groupBase, lagEff(), rm)) / m_fps;
-            const double byO = double(framesByObjects(totalCeiling(), paletteSize(), kHardMinPerFrame, lagEff(), rm)) / m_fps;
+            const double byG = double(framesByGroups(totalCeiling(), m_groupBase, lagEff(), rm, m_antiKick)) / m_fps;
+            const double byO = double(framesByObjects(totalCeiling(), paletteSize(), kHardMinPerFrame, lagEff(), rm, m_antiKick)) / m_fps;
             char lim[200];
             std::snprintf(lim, sizeof lim, "Tope %.0f s: por grupos de GD %.0f s (desde el grupo %d), por objetos %.0f s (techo %d). ", fit, byG, m_groupBase, byO, totalCeiling());
             note = std::string(lim) + (rm ? "" : "Con Toggle/Spawn hacen falta ~2 grupos por frame: prueba Remap. ") + note;
@@ -979,6 +982,7 @@ void VideoPopup::finishBuild(std::shared_ptr<BuildJob> job) {
     if (job->chan) p.palette = job->palette;       // vacia = HSV
     p.lag = job->lagParams;
     p.antiKick = mod->getSettingValue<bool>("anti-kick");
+    p.kickSafeCell = std::clamp(int(mod->getSettingValue<int>("anti-kick-max-cell")), 200, 4000);
     p.kickMaxY = std::clamp(double(mod->getSettingValue<int>("anti-kick-height")) * 30.0, 3000.0, 150000.0);
     const CCPoint origin = placementOrigin();
     p.eo.originX = origin.x;
@@ -1057,7 +1061,7 @@ void VideoPopup::onInfo(CCObject*) {
         "<cy>Remap (mini)</c>: el metodo mas ligero. Una sola plantilla de 4 Toggle que se reutiliza con <cy>remap</c> en un Spawn por paso (instantes absolutos como Toggle): ~1 trigger y ~1 grupo por frame en vez de ~6 y 2. Caben mas frames y videos mas largos con los 9999 grupos de GD (hasta 500 s a 12 fps). Funciona con las partes anti-lag.\n\n"
         "La animacion usa solo <cy>Toggle</c> y <cy>Spawn</c> triggers. El color va en <cy>HSV</c> dentro de cada objeto; con <cy>Canales</c> los objetos usan canales de color (2..) con una paleta unica para todo el video, fijada por Color triggers (uno por canal) al inicio del nivel: cadena mas corta, pero con menos colores (ver Ajustes). "
         "Los frames ocultos quedan <cg>desactivados</c> (sin lag). Los 2 triggers de arranque van en x=-30 y la animacion se repite <cg>para siempre</c>.\n\n"
-        "<cy>Partes anti-lag (Move)</c>: los frames se reparten en partes de ~25000 objetos (Ajustes). Solo una parte esta cerca de la camara; las demas esperan <cg>juntas y lejos</c> en X. Un <cy>Move</c> instantaneo trae la siguiente justo antes de que toque y otro la devuelve lejos al terminar. Menos objetos que GD tenga que recorrer al jugar (la carga del nivel no cambia). Usa Move triggers ademas de Toggle y Spawn.\n\n"
+        "<cy>Partes anti-lag (Move)</c>: los frames se reparten en partes de ~25000 objetos (Ajustes; con Anti-kick, partes mas pequenas hasta no pasar del maximo por celda). Solo una parte esta cerca de la camara; las demas esperan <cg>juntas y lejos</c> en X. Un <cy>Move</c> instantaneo trae la siguiente justo antes de que toque y otro la devuelve lejos al terminar. Menos objetos que GD tenga que recorrer al jugar (la carga del nivel no cambia). Usa Move triggers ademas de Toggle y Spawn.\n\n"
         "Si al jugar el nivel no entra: activa <cy>Guardar log al jugar</c> (Ajustes) y mira <cy>play-log.txt</c>; prueba tambien con ~190000 objetos totales.\n\n"
         "En el editor los frames se ven superpuestos: <cy>dale a jugar</c>. Con 400-500k objetos GD tarda en cargar y necesita un editor sin limite de objetos.\n\n"
         "No se puede deshacer: <cr>guarda antes</c>.",
